@@ -93,18 +93,29 @@ td,th{border-bottom:1px solid var(--line);padding:7px 4px;text-align:left}
   <button class="primary" id="ok" style="width:100%">확인</button>
 </dialog>
 
+<dialog id="pwDialog" style="width:min(340px,90vw)">
+  <h2 style="margin-top:0">비밀번호 변경</h2>
+  <div style="display:grid;gap:8px">
+    <input type="password" id="pwOld" placeholder="현재 비밀번호" autocomplete="off">
+    <input type="password" id="pwNew" placeholder="새 비밀번호 (4자 이상)" autocomplete="new-password">
+    <input type="password" id="pwNew2" placeholder="새 비밀번호 다시 입력" autocomplete="new-password">
+    <div class="row" style="justify-content:flex-end"><button class="ghost" id="pwCancel">취소</button><button class="primary" id="pwSave">저장</button></div>
+  </div>
+</dialog>
+
 <dialog id="admin">
   <div class="row"><h2 style="flex:1">신청 현황 <span id="total"></span></h2><button class="ghost" id="close">닫기</button></div>
   <h2>주문 요약</h2><table id="summary"></table>
   <h2>이름별 선택</h2><table id="list"></table>
-  <div class="row"><button class="ghost" id="refresh">새로고침</button><button class="ghost" id="copy">주문 내용 복사</button><button class="ghost" id="reset">전체 삭제</button></div>
+  <div class="row"><button class="ghost" id="refresh">새로고침</button><button class="primary" id="excel">엑셀 다운로드</button><button class="ghost" id="copy">주문 내용 복사</button><button class="ghost" id="pwBtn">비밀번호 변경</button><button class="ghost" id="reset">전체 삭제</button></div>
 </dialog>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 /* ===== 여기만 수정하세요 ===== */
-const ADMIN_PASSWORD = "1234";          // 선생님용 비밀번호
+const ADMIN_PASSWORD = "1234";          // 처음 비밀번호 (선생님용 화면에서 변경 가능)
 const FIREBASE_CONFIG = {               // Firebase 콘솔 > 프로젝트 설정 > 내 앱
   apiKey: "AIzaSyCHfKw37vUPAga9rKTg9c5dHOY1g1iRCt8",
   authDomain: "readengrave.firebaseapp.com",
@@ -136,7 +147,8 @@ const saveLocal = o => localStorage.setItem(COLLECTION, JSON.stringify(o));
 const store = {
   async get(id){ if(!db) return local()[id]; const d = await db.collection(COLLECTION).doc(id).get({source:"server"}); return d.data(); },
   async set(id,v){ if(!db){ const o=local(); o[id]=v; return saveLocal(o);} await db.collection(COLLECTION).doc(id).set(v); },
-  async all(){ if(!db) return Object.entries(local()).map(([id,v])=>({id,...v})); const s=await db.collection(COLLECTION).get({source:"server"}); return s.docs.map(d=>({id:d.id,...d.data()})); },
+  async all(){ return (await this.raw()).filter(r=>r.id!=="_settings"); },
+  async raw(){ if(!db) return Object.entries(local()).map(([id,v])=>({id,...v})); const s=await db.collection(COLLECTION).get({source:"server"}); return s.docs.map(d=>({id:d.id,...d.data()})); },
   async remove(id){ if(!db){ const o=local(); delete o[id]; return saveLocal(o);} await db.collection(COLLECTION).doc(id).delete(); }
 };
 
@@ -229,10 +241,50 @@ async function loadAdmin(){
   }));
   orderText = Object.entries(count).map(([k,v])=>`${k} ${v}잔`).join("\n")+`\n총 ${rows.length}잔 / ${won(sum)}`;
 }
+// 비밀번호: 바꾼 값은 암호화(해시)해서 저장 → 모든 기기에 적용
+async function hash(text){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("ediya:"+text));
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function checkPassword(pw){
+  const saved = await store.get("_settings");
+  return saved ? (await hash(pw)) === saved.pw : pw === ADMIN_PASSWORD;
+}
 $("adminBtn").onclick = async () => {
   const pw = prompt("비밀번호"); if(pw===null) return;
-  if(pw!==ADMIN_PASSWORD) return alert("비밀번호가 달라요.");
+  try{ if(!(await checkPassword(pw))) return alert("비밀번호가 달라요."); }
+  catch(e){ console.error(e); return alert("비밀번호를 확인하지 못했어요. 인터넷 연결을 확인해 주세요."); }
   await loadAdmin(); $("admin").showModal();
+};
+$("pwBtn").onclick = () => { ["pwOld","pwNew","pwNew2"].forEach(id=>$(id).value=""); $("pwDialog").showModal(); };
+$("pwCancel").onclick = () => $("pwDialog").close();
+$("pwSave").onclick = async () => {
+  const next = $("pwNew").value;
+  try{
+    if(!(await checkPassword($("pwOld").value))) return alert("현재 비밀번호가 달라요.");
+    if(next.length<4) return alert("새 비밀번호는 4자 이상으로 해 주세요.");
+    if(next!==$("pwNew2").value) return alert("새 비밀번호 두 칸이 서로 달라요.");
+    await store.set("_settings",{pw:await hash(next)});
+    $("pwDialog").close(); alert("비밀번호를 바꿨어요.");
+  }catch(e){ console.error(e); alert("저장하지 못했어요."); }
+};
+// 엑셀 저장: '명단'과 '주문 요약' 두 시트
+$("excel").onclick = async () => {
+  if(!window.XLSX) return alert("인터넷 연결을 확인한 뒤 새로고침해 주세요.");
+  await loadAdmin();
+  if(!rows.length) return alert("저장할 신청 내역이 없어요.");
+  const sum = rows.reduce((t,r)=>t+r.price,0);
+  const list = [["번호","이름","음료","ICE/HOT","가격(원)"], ...rows.map((r,i)=>[i+1,r.name,r.menu,r.temp,r.price]), ["","합계",`${rows.length}명`,"",sum]];
+  const count = {}; rows.forEach(r=>{ const k=r.menu+"\n"+r.temp; (count[k] ||= [r.menu,r.temp,0,0]); count[k][2]++; count[k][3]+=r.price; });
+  const summary = [["음료","ICE/HOT","잔 수","금액(원)"], ...Object.values(count), ["합계","",rows.length,sum]];
+  const book = XLSX.utils.book_new();
+  for (const [title,data,widths] of [["명단",list,[6,12,28,9,10]], ["주문 요약",summary,[28,9,7,10]]]) {
+    const sheet = XLSX.utils.aoa_to_sheet(data);
+    sheet["!cols"] = widths.map(wch=>({wch}));
+    XLSX.utils.book_append_sheet(book, sheet, title);
+  }
+  const d = new Date(), two = n => String(n).padStart(2,"0");
+  XLSX.writeFile(book, `도서부 음료 선택 ${d.getFullYear()}-${two(d.getMonth()+1)}-${two(d.getDate())}.xlsx`);
 };
 $("close").onclick=()=>$("admin").close();
 $("refresh").onclick=loadAdmin;
