@@ -19,7 +19,7 @@ header p{margin:4px 0 0;font-size:.88rem;color:var(--sub);word-break:keep-all}
 .bar{background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 4px 16px #0000000d;padding:10px 12px;display:grid;gap:8px 10px;align-items:center;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"cup info opts" "name name go"}
 #preview{grid-area:cup}#preview .cup{width:44px;height:56px;object-fit:contain;display:block}
 #preview .cup:not([src]){visibility:hidden}
-#donePhoto .cup{width:100%;height:170px;object-fit:contain}
+#checkPhoto .cup,#donePhoto .cup{width:100%;height:170px;object-fit:contain}
 #picked{grid-area:info;font-weight:700;font-size:.95rem;word-break:keep-all}
 #picked div+div{font-weight:500;color:var(--sub);font-size:.88rem}
 #picked.empty{grid-column:1/3;font-weight:500;color:var(--sub)}
@@ -99,6 +99,14 @@ td,th{border-bottom:1px solid var(--line);padding:7px 4px;text-align:left}
     <input id="msgInput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="-webkit-text-security:disc;font-size:16px">
     <div class="row" style="justify-content:flex-end"><button class="ghost" id="msgCancel" value="cancel">취소</button><button class="primary" value="ok">확인</button></div>
   </form>
+</dialog>
+
+<dialog id="check" style="width:min(340px,90vw);text-align:center">
+  <h2 style="border:0;margin:4px 0 8px;font-size:1.2rem">이 메뉴가 맞나요?</h2>
+  <div id="checkPhoto"></div>
+  <p style="margin:8px 0 2px"><b id="checkWho"></b>님</p>
+  <p id="checkMenu" style="margin:0 0 16px;font-weight:700;font-size:1.1rem;word-break:keep-all"></p>
+  <div class="row" style="flex-wrap:nowrap"><button class="ghost" id="checkNo" style="flex:1;padding:11px">다시 고르기</button><button class="primary" id="checkYes" style="flex:1">맞아요</button></div>
 </dialog>
 
 <dialog id="admin">
@@ -218,12 +226,21 @@ function showDone(name, menu, text){
   $("ok").onclick=()=>$("done").close();
   $("done").showModal();
 }
+function askCheck(name, menu, text){
+  $("checkPhoto").replaceChildren(photo(menu));
+  $("checkWho").textContent=name; $("checkMenu").textContent=text;
+  const d=$("check"); d.returnValue="";
+  $("checkNo").onclick=()=>d.close("no"); $("checkYes").onclick=()=>d.close("yes");
+  d.showModal();
+  return new Promise(r=>d.addEventListener("close",()=>r(d.returnValue==="yes"),{once:true}));
+}
 $("submit").onclick = async () => {
   const name = $("name").value.trim().replace(/\s+/g," ");
   if(!pick) return say("음료를 먼저 골라 주세요.");
   if(!temp) return say("ICE / HOT 중에서 골라 주세요.");
   if(!/^[가-힣a-zA-Z]+( [가-힣a-zA-Z]+)*$/.test(name)) return say("이름만 정확히 적어 주세요.");
   const id = encodeURIComponent(name.replace(/ /g,""));
+  if(!(await askCheck(name, pick[0], `${label()} (${temp}) · ${won(price())}`))) return;
   $("submit").disabled = true; $("submit").textContent="저장 중…";
   try{
     const old = await store.get(id);
